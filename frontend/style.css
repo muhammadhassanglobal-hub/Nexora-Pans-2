@@ -1054,3 +1054,16 @@ html, body {
     -webkit-overflow-scrolling: touch;
   }
 }
+
+/* v3.3 Mobile Checkout Button Clearance */
+@media (max-width: 768px) {
+  body {
+    padding-bottom: 145px !important;
+  }
+  .pos-cart-col {
+    margin-bottom: 85px !important;
+  }
+  #pos-checkout-btn {
+    margin-bottom: 8px;
+  }
+}

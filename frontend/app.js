@@ -1841,7 +1841,52 @@
     return canvas;
   }
 
+  function buildWhatsAppBillUrl(sale) {
+    const s = sale || state.activeReceiptSale;
+    const rawPhone = (s && s.customer_phone) ? String(s.customer_phone).replace(/\D/g, "") : "";
+    const normPhone = rawPhone.startsWith("0") ? "92" + rawPhone.slice(1) : rawPhone;
+    const shop = state.settings.shop_name || (s && s.branch_name) || "Nexora Pansaar";
+    const text = s
+      ? `${shop}\nInvoice: ${s.invoice_no}\nCustomer: ${s.customer_name || "Walk-in"}\nTotal Bill: ${fmtRs(s.grand_total)}\nPaid: ${fmtRs(s.paid_amount)}${s.balance_due > 0 ? `\nBalance Due: ${fmtRs(s.balance_due)}` : ""}\nThank you!`
+      : `${shop} — Receipt`;
+    const enc = encodeURIComponent(text);
+    return normPhone ? `https://wa.me/${normPhone}?text=${enc}` : `https://wa.me/?text=${enc}`;
+  }
+
   async function shareCanvasAsWhatsAppImage(canvas, filename, downloadOnly = false) {
+    const dataUrl = canvas.toDataURL("image/png");
+    const base64Data = dataUrl.split(",")[1];
+    const capPlugins = (window.Capacitor && window.Capacitor.Plugins) ? window.Capacitor.Plugins : null;
+
+    // 1. Native Android APK (Capacitor Filesystem + Share plugins) — opens WhatsApp / Share Sheet WITH actual white PNG image!
+    if (capPlugins && capPlugins.Filesystem && (downloadOnly || capPlugins.Share)) {
+      try {
+        const dir = downloadOnly ? "DOCUMENTS" : "CACHE";
+        const written = await capPlugins.Filesystem.writeFile({
+          path: filename,
+          data: base64Data,
+          directory: dir,
+        });
+        if (downloadOnly) {
+          toast(`Bill image saved in Documents: ${filename}`);
+          return;
+        }
+        if (capPlugins.Share && written && written.uri) {
+          await capPlugins.Share.share({
+            title: filename.replace(/\.png$/i, ""),
+            text: `${state.settings.shop_name || "Nexora Pansaar"} — Bill ${filename.replace(/\.png$/i, "")}`,
+            files: [written.uri],
+            dialogTitle: "Send Bill Image on WhatsApp",
+          });
+          return;
+        }
+      } catch (capErr) {
+        // If user cancelled share sheet, don't fallback
+        if (capErr && /cancel/i.test(String(capErr.message || capErr))) return;
+      }
+    }
+
+    // 2. Web Share API (Mobile Chrome / Safari)
     return new Promise((resolve) => {
       canvas.toBlob(async (blob) => {
         if (!blob) return resolve();
@@ -1853,27 +1898,31 @@
               files: [file],
               title: filename.replace(/\.png$/i, ""),
             });
-            toast("Image shared! Choose WhatsApp from the share menu.");
+            toast("Image shared! Choose WhatsApp from the menu.");
             return resolve();
-          } catch (_) {
-            // Fall through to download
-          }
+          } catch (_) {}
         }
 
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = filename;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        URL.revokeObjectURL(url);
+        // 3. Desktop / Fallback: download PNG + actually open WhatsApp!
+        try {
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = filename;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 1500);
+        } catch (_) {}
 
-        toast(
-          downloadOnly
-            ? `Saved image: ${filename}`
-            : `Image downloaded (${filename}). Attach it directly in WhatsApp!`
-        );
+        if (downloadOnly) {
+          toast(`Saved image: ${filename}`);
+        } else {
+          const waUrl = buildWhatsAppBillUrl(state.activeReceiptSale);
+          toast(`Opening WhatsApp... (${filename} saved)`);
+          const w = window.open(waUrl, "_blank");
+          if (!w) window.location.href = waUrl;
+        }
         resolve();
       }, "image/png");
     });
@@ -3436,7 +3485,7 @@
     if (!bar) return;
     const isPos = $("tab-pos")?.classList.contains("active");
     const count = (state.cart || []).length;
-    if (!isPos || count === 0) {
+    if (!isPos || count === 0 || window.__checkoutVisible) {
       bar.classList.add("hidden");
       return;
     }
@@ -3551,6 +3600,18 @@
       });
     });
     $("mbn-more-btn")?.addEventListener("click", () => openModal("mobile-more-modal"));
+    
+    // Auto-hide mobile floating cart bar when green Complete Bill button is already visible
+    const checkoutEl = $("pos-checkout-btn");
+    if (checkoutEl && "IntersectionObserver" in window) {
+      window.__checkoutVisible = false;
+      const obs = new IntersectionObserver((entries) => {
+        window.__checkoutVisible = entries.some((en) => en.isIntersecting);
+        syncMobileCartBar();
+      }, { threshold: 0.15 });
+      obs.observe(checkoutEl);
+    }
+
     $("mcb-jump-btn")?.addEventListener("click", () => {
       document.querySelector(".pos-cart-col")?.scrollIntoView({ behavior: "smooth", block: "start" });
     });
